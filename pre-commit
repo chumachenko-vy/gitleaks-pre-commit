@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+INSTALL_DIR="${HOME}/.local/bin"
+export PATH="${INSTALL_DIR}:${PATH}"
+REPO_URL="https://github.com/gitleaks/gitleaks"
+
+log() { echo "[pre-commit] $*" >&2; }
+
+enabled=$(git config --bool gitleaks.enable || true)
+if [ "$enabled" != "true" ]; then
+  log "gitleaks-перевірка вимкнена. Увімкнути: git config gitleaks.enable true"
+  exit 0
+fi
+
+detect_platform() {
+  case "$(uname -s)" in
+    Linux*)               os="linux" ;;
+    Darwin*)              os="darwin" ;;
+    MINGW*|MSYS*|CYGWIN*) os="windows" ;;
+    *) log "Непідтримувана ОС: $(uname -s)"; exit 1 ;;
+  esac
+  case "$(uname -m)" in
+    x86_64|amd64)  arch="x64" ;;
+    aarch64|arm64) arch="arm64" ;;
+    *) log "Непідтримувана архітектура: $(uname -m)"; exit 1 ;;
+  esac
+}
+
+install_gitleaks() {
+  command -v curl >/dev/null 2>&1 || { log "Для встановлення потрібен curl"; exit 1; }
+  detect_platform
+
+  tag=$(curl -fsSLo /dev/null -w '%{url_effective}' "${REPO_URL}/releases/latest")
+  tag="${tag##*/}"
+  version="${tag#v}"
+  log "Встановлюю gitleaks ${version} для ${os}/${arch} у ${INSTALL_DIR}..."
+
+  mkdir -p "$INSTALL_DIR"
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+
+  base="${REPO_URL}/releases/download/${tag}/gitleaks_${version}_${os}_${arch}"
+  if [ "$os" = "windows" ]; then
+    curl -fsSL "${base}.zip" -o "$tmp/gitleaks.zip"
+    unzip -q "$tmp/gitleaks.zip" gitleaks.exe -d "$tmp"
+    mv "$tmp/gitleaks.exe" "$INSTALL_DIR/"
+  else
+    curl -fsSL "${base}.tar.gz" | tar xz -C "$tmp" gitleaks
+    mv "$tmp/gitleaks" "$INSTALL_DIR/"
+    chmod +x "$INSTALL_DIR/gitleaks"
+  fi
+  log "gitleaks встановлено: $(gitleaks version)"
+}
+
+if ! command -v gitleaks >/dev/null 2>&1; then
+  install_gitleaks
+fi
+
+if ! gitleaks git --pre-commit --staged --redact -v; then
+  echo "" >&2
+  log "❌ Знайдено секрети. Коміт відхилено."
+  log "Прибери секрет або, якщо це хибне спрацювання, додай його у .gitleaksignore"
+  exit 1
+fi
+
+log "✅ Секретів не знайдено."
